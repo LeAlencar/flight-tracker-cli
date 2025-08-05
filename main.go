@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -110,13 +111,17 @@ var (
 )
 
 type model struct {
-	loading  bool
-	spinner  spinner.Model
-	table    table.Model
-	data     []FlightData
-	err      error
-	viewMode string // "list" or "detail"
-	selected int
+	loading      bool
+	spinner      spinner.Model
+	table        table.Model
+	data         []FlightData
+	err          error
+	viewMode     string // "menu", "list", or "detail"
+	selected     int
+	menuOptions  []string
+	menuCursor   int
+	trackingType string // "flight", "aircraft", "route"
+	searchQuery  string
 }
 
 // Mock data based on the provided JSON
@@ -202,60 +207,31 @@ func initialModel() model {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 
-	// Setup table for flight list view
-	var columns []table.Column
-	if *showLive {
-		columns = []table.Column{
-			{Title: "Flight", Width: 8},
-			{Title: "Airline", Width: 20},
-			{Title: "Status", Width: 10},
-			{Title: "From", Width: 8},
-			{Title: "To", Width: 8},
-			{Title: "Altitude", Width: 10},
-			{Title: "Speed", Width: 8},
-			{Title: "Lat/Lon", Width: 18},
-		}
-	} else {
-		columns = []table.Column{
-			{Title: "Flight", Width: 8},
-			{Title: "Airline", Width: 20},
-			{Title: "Status", Width: 10},
-			{Title: "From", Width: 25},
-			{Title: "To", Width: 25},
-			{Title: "Departure", Width: 18},
-			{Title: "Arrival", Width: 18},
-		}
+	// Initialize menu options
+	menuOptions := []string{
+		"Track Flight by Number",
+		"Track Aircraft by Registration",
+		"Search Flights by Route",
+		"Show All Active Flights",
+		"Exit",
 	}
 
-	t := table.New(
-		table.WithColumns(columns),
-		table.WithRows(nil),
-		table.WithFocused(true),
-		table.WithHeight(15),
-	)
-
-	styles := table.DefaultStyles()
-	styles.Header = styles.Header.
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderBottom(true).
-		Foreground(lipgloss.Color("205"))
-	styles.Selected = styles.Selected.
-		Foreground(lipgloss.Color("229")).
-		Background(lipgloss.Color("57"))
-
-	t.SetStyles(styles)
+	// Setup table for menu or flight list view
+	t := table.New()
 
 	return model{
-		loading:  true,
-		spinner:  s,
-		table:    t,
-		viewMode: "list",
-		selected: 0,
+		loading:     false,
+		spinner:     s,
+		table:       t,
+		viewMode:    "menu",
+		selected:    0,
+		menuOptions: menuOptions,
+		menuCursor:  0,
 	}
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, fetchFlightData)
+	return m.spinner.Tick
 }
 
 func formatTime(timeStr string) string {
@@ -286,31 +262,36 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		case "enter":
-			if !m.loading && len(m.data) > 0 {
-				m.viewMode = "detail"
-				m.selected = m.table.Cursor()
-				m.updateDetailView()
-			}
-		case "esc":
-			if m.viewMode == "detail" {
-				m.viewMode = "list"
-				m.updateListView()
-			}
-		case "r":
-			if !m.loading {
-				m.loading = true
-				return m, tea.Batch(m.spinner.Tick, fetchFlightData)
-			}
+		switch m.viewMode {
+		case "menu":
+			return m.updateMenu(msg)
+		case "list":
+			return m.updateList(msg)
+		case "detail":
+			return m.updateDetail(msg)
 		}
 
 	case APIResponse:
 		m.loading = false
 		m.data = msg.Data
-		m.updateListView()
+
+		// Only change view mode if we're not already in detail view
+		if m.viewMode != "detail" {
+			m.viewMode = "list"
+		}
+
+		// Setup table based on current view mode
+		if m.viewMode == "list" {
+			m.setupFlightTable()
+			m.updateListView()
+		} else if m.viewMode == "detail" && len(m.data) > 0 {
+			// Stay in detail view and update with fresh data
+			// Make sure selected index is still valid
+			if m.selected >= len(m.data) {
+				m.selected = 0
+			}
+			m.updateDetailView()
+		}
 		return m, nil
 
 	case error:
@@ -319,13 +300,174 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if !m.loading {
+	if !m.loading && m.viewMode != "menu" {
 		var cmd tea.Cmd
 		m.table, cmd = m.table.Update(msg)
 		return m, cmd
 	}
 
 	return m, nil
+}
+
+func (m model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "up", "k":
+		if m.menuCursor > 0 {
+			m.menuCursor--
+		}
+	case "down", "j":
+		if m.menuCursor < len(m.menuOptions)-1 {
+			m.menuCursor++
+		}
+	case "enter":
+		return m.handleMenuSelection()
+	}
+	return m, nil
+}
+
+func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		m.viewMode = "menu"
+		m.err = nil
+		return m, nil
+	case "enter":
+		if !m.loading && len(m.data) > 0 {
+			m.viewMode = "detail"
+			m.selected = m.table.Cursor()
+			m.updateDetailView()
+			return m, nil
+		}
+	case "r":
+		if !m.loading {
+			m.loading = true
+			return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+		}
+	}
+	return m, nil
+}
+
+func (m model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	fmt.Println(msg.String())
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "w":
+		m.viewMode = "list"
+		m.setupFlightTable()
+		m.updateListView()
+		return m, nil
+	case "r":
+		if !m.loading {
+			m.loading = true
+			return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+		}
+	}
+	return m, nil
+}
+
+func (m model) handleMenuSelection() (tea.Model, tea.Cmd) {
+	switch m.menuCursor {
+	case 0: // Track Flight by Number
+		m.trackingType = "flight"
+		m.searchQuery = *flightIATA
+		m.loading = true
+		m.viewMode = "list"
+		return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+	case 1: // Track Aircraft by Registration
+		m.trackingType = "aircraft"
+		m.searchQuery = "N160AN" // Default for now
+		m.loading = true
+		m.viewMode = "list"
+		return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+	case 2: // Search Flights by Route
+		m.trackingType = "route"
+		m.searchQuery = "SFO-DFW" // Default for now
+		m.loading = true
+		m.viewMode = "list"
+		return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+	case 3: // Show All Active Flights
+		m.trackingType = "all"
+		m.searchQuery = ""
+		m.loading = true
+		m.viewMode = "list"
+		return m, tea.Batch(m.spinner.Tick, m.fetchDataForCurrentType())
+	case 4: // Exit
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m model) fetchDataForCurrentType() tea.Cmd {
+	return func() tea.Msg {
+		// If no tracking type is set, default to flight
+		trackingType := m.trackingType
+		if trackingType == "" {
+			trackingType = "flight"
+		}
+
+		switch trackingType {
+		case "flight":
+			return fetchFlightData()
+		case "aircraft":
+			return fetchAircraftData(m.searchQuery)
+		case "route":
+			return fetchRouteData(m.searchQuery)
+		case "all":
+			return fetchAllFlights()
+		default:
+			return fetchFlightData()
+		}
+	}
+}
+
+func (m *model) setupFlightTable() {
+	// Setup table for flight list view
+	var columns []table.Column
+	if *showLive {
+		columns = []table.Column{
+			{Title: "Flight", Width: 8},
+			{Title: "Airline", Width: 20},
+			{Title: "Status", Width: 10},
+			{Title: "From", Width: 8},
+			{Title: "To", Width: 8},
+			{Title: "Altitude", Width: 10},
+			{Title: "Speed", Width: 8},
+			{Title: "Lat/Lon", Width: 18},
+		}
+	} else {
+		columns = []table.Column{
+			{Title: "Flight", Width: 8},
+			{Title: "Airline", Width: 20},
+			{Title: "Status", Width: 10},
+			{Title: "From", Width: 25},
+			{Title: "To", Width: 25},
+			{Title: "Departure", Width: 18},
+			{Title: "Arrival", Width: 18},
+		}
+	}
+
+	m.table = table.New(
+		table.WithColumns(columns),
+		table.WithRows(nil),
+		table.WithFocused(true),
+		table.WithHeight(15),
+	)
+
+	styles := table.DefaultStyles()
+	styles.Header = styles.Header.
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderBottom(true).
+		Foreground(lipgloss.Color("205"))
+	styles.Selected = styles.Selected.
+		Foreground(lipgloss.Color("229")).
+		Background(lipgloss.Color("57"))
+
+	m.table.SetStyles(styles)
 }
 
 func (m *model) updateListView() {
@@ -424,7 +566,7 @@ func (m *model) updateDetailView() {
 }
 
 func (m model) View() string {
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("✈️  Flight Tracker")
+	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("✈️  Flight Tracker CLI")
 
 	var subtitle string
 	if *useMockData {
@@ -433,22 +575,96 @@ func (m model) View() string {
 		subtitle = lipgloss.NewStyle().Foreground(lipgloss.Color("246")).Render("(Live Data)")
 	}
 
+	switch m.viewMode {
+	case "menu":
+		return m.renderMenu(title, subtitle)
+	case "list":
+		return m.renderList(title, subtitle)
+	case "detail":
+		return m.renderDetail(title, subtitle)
+	default:
+		return m.renderMenu(title, subtitle)
+	}
+}
+
+func (m model) renderMenu(title, subtitle string) string {
+	header := fmt.Sprintf("%s %s\n\n", title, subtitle)
+
+	menuStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("246")).
+		Margin(1, 2)
+
+	selectedStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("229")).
+		Background(lipgloss.Color("57")).
+		Bold(true).
+		Margin(0, 2)
+
+	var menu strings.Builder
+	menu.WriteString("Select an option:\n\n")
+
+	for i, option := range m.menuOptions {
+		cursor := "  "
+		if i == m.menuCursor {
+			cursor = "→ "
+			menu.WriteString(selectedStyle.Render(cursor + option))
+		} else {
+			menu.WriteString(menuStyle.Render(cursor + option))
+		}
+		menu.WriteString("\n")
+	}
+
+	instructions := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
+		"\n\nNavigate: ↑/↓ • Select: Enter • Quit: q")
+
+	return header + menu.String() + instructions
+}
+
+func (m model) renderList(title, subtitle string) string {
 	if m.loading {
 		return fmt.Sprintf("%s %s\n\n%s\n", title, subtitle, m.spinner.View()+" Loading flight data...")
 	}
 
 	if m.err != nil {
-		return fmt.Sprintf("%s %s\n\nError: %v\n\nPress 'r' to retry or 'q' to quit.\n", title, subtitle, m.err)
+		return fmt.Sprintf("%s %s\n\nError: %v\n\nPress 'r' to retry, 'esc' for menu, or 'q' to quit.\n", title, subtitle, m.err)
 	}
 
-	var instructions string
-	if m.viewMode == "list" {
-		instructions = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
-			"Navigate: ↑/↓ • Details: Enter • Refresh: r • Quit: q")
-	} else {
-		instructions = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
-			"Back to list: Esc • Refresh: r • Quit: q")
+	instructions := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
+		"Navigate: ↑/↓ • Details: Enter • Back to menu: Esc • Refresh: r • Quit: q")
+
+	if len(m.data) == 0 {
+		return fmt.Sprintf("%s %s\n\nNo flight data available.\n\n%s", title, subtitle, instructions)
 	}
+
+	// Add tracking type info
+	var trackingInfo string
+	switch m.trackingType {
+	case "flight":
+		trackingInfo = fmt.Sprintf("Tracking Flight: %s", m.searchQuery)
+	case "aircraft":
+		trackingInfo = fmt.Sprintf("Tracking Aircraft: %s", m.searchQuery)
+	case "route":
+		trackingInfo = fmt.Sprintf("Tracking Route: %s", m.searchQuery)
+	case "all":
+		trackingInfo = "Showing All Active Flights"
+	}
+
+	trackingStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("142")).Render(trackingInfo)
+
+	return fmt.Sprintf("%s %s\n%s\n\n%s\n\n%s", title, subtitle, trackingStyle, m.table.View(), instructions)
+}
+
+func (m model) renderDetail(title, subtitle string) string {
+	if m.loading {
+		return fmt.Sprintf("%s %s\n\n%s\n", title, subtitle, m.spinner.View()+" Loading flight data...")
+	}
+
+	if m.err != nil {
+		return fmt.Sprintf("%s %s\n\nError: %v\n\nPress 'r' to retry, 'esc' for list, or 'q' to quit.\n", title, subtitle, m.err)
+	}
+
+	instructions := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
+		"Back to list: Esc • Refresh: r • Quit: q")
 
 	if len(m.data) == 0 {
 		return fmt.Sprintf("%s %s\n\nNo flight data available.\n\n%s", title, subtitle, instructions)
@@ -499,19 +715,58 @@ func fetchFlightData() tea.Msg {
 	return result
 }
 
+// Placeholder functions for different tracking types
+func fetchAircraftData(registration string) tea.Msg {
+	if *useMockData {
+		time.Sleep(500 * time.Millisecond)
+		log.Printf("Using mock data for aircraft: %s", registration)
+		return getMockData()
+	}
+
+	// TODO: Implement aircraft tracking API call
+	return fmt.Errorf("aircraft tracking not yet implemented - use mock mode for testing")
+}
+
+func fetchRouteData(route string) tea.Msg {
+	if *useMockData {
+		time.Sleep(500 * time.Millisecond)
+		log.Printf("Using mock data for route: %s", route)
+		return getMockData()
+	}
+
+	// TODO: Implement route tracking API call
+	return fmt.Errorf("route tracking not yet implemented - use mock mode for testing")
+}
+
+func fetchAllFlights() tea.Msg {
+	if *useMockData {
+		time.Sleep(500 * time.Millisecond)
+		log.Println("Using mock data for all flights")
+		return getMockData()
+	}
+
+	// TODO: Implement all flights API call
+	return fmt.Errorf("all flights tracking not yet implemented - use mock mode for testing")
+}
+
 func printUsage() {
-	fmt.Fprintf(os.Stderr, "Flight Tracker CLI - Track flights in real-time\n\n")
+	fmt.Fprintf(os.Stderr, "Flight Tracker CLI - Interactive terminal flight tracking\n\n")
 	fmt.Fprintf(os.Stderr, "Usage: %s [options]\n\n", os.Args[0])
 	fmt.Fprintf(os.Stderr, "Options:\n")
 	flag.PrintDefaults()
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
-	fmt.Fprintf(os.Stderr, "  %s -mock                    # Use mock data for testing\n", os.Args[0])
-	fmt.Fprintf(os.Stderr, "  %s -flight=DL123           # Track specific flight\n", os.Args[0])
-	fmt.Fprintf(os.Stderr, "  %s -live -flight=AA1004    # Show live tracking data\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, "  %s -mock                    # Use mock data for testing (recommended)\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, "  %s -flight=DL123           # Default flight for quick access\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, "  %s -live -mock             # Show live tracking data with mock\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, "\nMenu Options:\n")
+	fmt.Fprintf(os.Stderr, "  1. Track Flight by Number    - Monitor specific flights\n")
+	fmt.Fprintf(os.Stderr, "  2. Track Aircraft by Reg     - Follow aircraft movements\n")
+	fmt.Fprintf(os.Stderr, "  3. Search Flights by Route   - Monitor route activity\n")
+	fmt.Fprintf(os.Stderr, "  4. Show All Active Flights   - Browse current flights\n")
 	fmt.Fprintf(os.Stderr, "\nControls:\n")
-	fmt.Fprintf(os.Stderr, "  ↑/↓     Navigate flights\n")
-	fmt.Fprintf(os.Stderr, "  Enter   View flight details\n")
-	fmt.Fprintf(os.Stderr, "  Esc     Back to flight list\n")
+	fmt.Fprintf(os.Stderr, "  ↑/↓     Navigate menu/flights\n")
+	fmt.Fprintf(os.Stderr, "  Enter   Select/View details\n")
+	fmt.Fprintf(os.Stderr, "  Esc     Back to previous view\n")
 	fmt.Fprintf(os.Stderr, "  r       Refresh data\n")
 	fmt.Fprintf(os.Stderr, "  q       Quit\n")
 }

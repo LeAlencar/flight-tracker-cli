@@ -4,12 +4,22 @@ A beautiful terminal-based flight tracking application built with Go that provid
 
 ## 🎯 What it does
 
-Flight Tracker CLI allows you to:
-- Track real-time flight information from aviationstack API
-- View comprehensive flight details including departure/arrival times, gates, and aircraft info
-- Monitor live flight tracking data (altitude, speed, coordinates, direction)
-- Navigate through multiple flights with an intuitive terminal interface
-- Test and develop without API calls using mock data mode
+Flight Tracker CLI provides an interactive menu-driven interface to:
+
+### 📋 **Main Menu Options:**
+1. **Track Flight by Number** - Monitor specific flights by IATA code (e.g., AA1004)
+2. **Track Aircraft by Registration** - Follow aircraft movements by tail number  
+3. **Search Flights by Route** - Monitor flights between airports
+4. **Show All Active Flights** - Browse current flight activity
+5. **Exit** - Quit the application
+
+### ✈️ **Flight Information:**
+- Real-time flight status and schedules
+- Comprehensive departure/arrival details with gates and terminals
+- Live tracking data (altitude, speed, coordinates, direction)
+- Aircraft information and registration details
+- Interactive terminal interface with easy navigation
+- Mock data mode for testing without API calls
 
 ## 🛠️ Technologies Used
 
@@ -67,11 +77,18 @@ go run main.go -h
 
 | Key | Action |
 |-----|--------|
-| `↑/↓` | Navigate through flights |
-| `Enter` | View detailed flight information |
-| `Esc` | Return to flight list |
-| `r` | Refresh data |
+| `↑/↓` | Navigate through menu options or flights |
+| `Enter` | Select menu option or view flight details |
+| `Esc` | Return to previous view (menu ← list ← detail) |
+| `r` | Refresh current data |
 | `q` | Quit application |
+
+#### Navigation Flow
+```
+Main Menu → Flight List → Flight Detail
+     ↑         ↑             ↑
+   (Esc)     (Esc)         (Esc)
+```
 
 #### Command Line Options
 
@@ -82,23 +99,30 @@ go run main.go -h
 
 ## 📱 Features
 
-### 🗂️ List View
-- Overview of all tracked flights
-- Key information at a glance
-- Two modes: Standard flight info or Live tracking data
+### 🎮 **Interactive Menu System**
+- Clean, intuitive main menu interface
+- Multiple tracking options in one application
+- Easy navigation between different tracking modes
+- Contextual help and instructions
 
-### 🔍 Detail View
-- Comprehensive flight information
-- Departure and arrival details with gates and terminals
-- Aircraft information and registration
-- Live tracking data (when available)
-- Real-time position, altitude, and speed
+### 🗂️ **List View**
+- Overview of tracked flights with key information
+- Two display modes: Standard flight info or Live tracking data
+- Multiple flights displayed in organized table format
+- Clear indication of current tracking type
 
-### 🔄 Mock Data Mode
+### 🔍 **Detail View**
+- Comprehensive flight information in dedicated view
+- Complete departure and arrival details with gates and terminals
+- Aircraft information and registration details
+- Live tracking data with real-time position, altitude, and speed
+- Easy navigation back to list view
+
+### 🔄 **Mock Data Mode**
 - Perfect for development and testing
-- No API key required
+- No API key required for immediate testing
 - Realistic flight data based on aviationstack API format
-- Simulates API response delay
+- Simulates API response delays for realistic experience
 
 ## 🏗️ Project Structure
 
