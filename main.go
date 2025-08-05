@@ -331,6 +331,7 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	// TODO: fix this, esc does not work
 	case "esc":
 		m.viewMode = "menu"
 		m.err = nil
